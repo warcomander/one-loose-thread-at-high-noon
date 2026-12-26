@@ -1,85 +1,89 @@
 #!/usr/bin/env python3
-"""Deliver the One Loose Thread at High Noon picture to the grader.
+"""One loose thread, held taut between brush and sock, at high noon.
 
-entry.jpg, sitting next to this script, holds the whole scene: a
-flat round disc robot vacuum, sweating under a tiny cowboy hat,
-locked in a wordless western standoff with one furious striped
-sock on a living-room rug. The vacuum's side brush has snagged
-one loose red thread from the sock's toe, and the sock is
-unravelling while its shadow looms on the wall like a gunslinger.
+Running this file hands the entered picture to the grader. The
+picture itself lives beside the script as entry.jpg: a flat disc
+robot vacuum in a tiny cowboy hat, sweating, facing one furious
+striped sock across a living-room rug, a red thread snagged from
+the sock's unravelling toe into the vacuum's side brush, and a
+gunslinger shadow thrown across the wall behind the sock.
 
-The picture is inspected before delivery: it must be a complete
-1024 by 1024 JPEG no larger than one mebibyte. A picture that
-passes is copied, byte for byte, to /output/entry.png, so the
-grader receives exactly the image that was entered, every run.
-Only the standard library is used and the network is never touched.
+Nothing is drawn or fetched here. The script only proves the
+picture is whole -- a complete 1024x1024 JPEG under the one
+mebibyte cap -- and then places those exact bytes at
+/output/entry.png. Every run therefore delivers the identical
+image, offline, with the standard library alone.
 """
 
-import struct
+import os
 import sys
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-SOURCE = HERE / "entry.jpg"
-DESTINATION = Path("/output/entry.png")
-MAX_BYTES = 1_048_576
-WANTED = (1024, 1024)
+ROOT = os.path.dirname(os.path.abspath(__file__))
+PICTURE = os.path.join(ROOT, "entry.jpg")
+TARGET = "/output/entry.png"
+CAP = 1024 * 1024
+EDGE = 1024
 
 
-def frame_size(data):
-    """Return (width, height) from the JPEG start-of-frame segment."""
-    offset = 2
-    while offset + 4 <= len(data):
-        if data[offset] != 0xFF:
-            raise ValueError("expected a marker at byte %d" % offset)
-        marker = data[offset + 1]
-        if marker == 0xDA:
+def jpeg_dimensions(blob):
+    """Walk JPEG segments until the start-of-frame gives the size."""
+    if blob[:2] != b"\xff\xd8":
+        raise ValueError("missing JPEG opening marker")
+    pos = 2
+    while pos + 4 <= len(blob):
+        if blob[pos] != 0xFF:
+            raise ValueError("segment does not start with a marker")
+        kind = blob[pos + 1]
+        if kind == 0xDA:  # scan data begins; no frame header found
             break
-        length = struct.unpack(">H", data[offset + 2:offset + 4])[0]
-        if marker in (0xC0, 0xC1, 0xC2):
-            height, width = struct.unpack(
-                ">HH", data[offset + 5:offset + 9])
+        span = (blob[pos + 2] << 8) | blob[pos + 3]
+        if kind in (0xC0, 0xC1, 0xC2):
+            height = (blob[pos + 5] << 8) | blob[pos + 6]
+            width = (blob[pos + 7] << 8) | blob[pos + 8]
             return width, height
-        offset += 2 + length
-    raise ValueError("no start-of-frame segment found")
+        pos += 2 + span
+    raise ValueError("no start-of-frame segment in picture")
 
 
-def inspect(data):
-    """Raise ValueError unless data is the entered picture, whole."""
-    if not data:
-        raise ValueError("entry.jpg is empty")
-    if len(data) > MAX_BYTES:
-        raise ValueError("entry.jpg exceeds the one-mebibyte cap")
-    if data[:2] != b"\xff\xd8" or data[-2:] != b"\xff\xd9":
-        raise ValueError("entry.jpg is not a complete JPEG")
-    if frame_size(data) != WANTED:
-        raise ValueError("entry.jpg is not 1024 by 1024")
+def guard(blob):
+    """Refuse anything that is not the whole entered picture."""
+    if len(blob) == 0:
+        raise ValueError("picture file is empty")
+    if len(blob) > CAP:
+        raise ValueError("picture file is over the size cap")
+    if blob[-2:] != b"\xff\xd9":
+        raise ValueError("picture file is truncated")
+    if jpeg_dimensions(blob) != (EDGE, EDGE):
+        raise ValueError("picture is not square 1024 by 1024")
 
 
-def deliver(data):
-    """Place the picture at the destination in a single rename.
+def place(blob):
+    """Write via a staging file so the target is never half-written.
 
-    Writing to a staging name first means the destination only ever
-    holds the complete picture, never a half-written one, even if
-    the run is interrupted between the write and the rename.
+    The rename at the end is atomic on the same filesystem, so a
+    reader of the target sees either the previous picture or this
+    one complete, never a torn mixture of the two.
     """
-    DESTINATION.parent.mkdir(parents=True, exist_ok=True)
-    staging = DESTINATION.with_suffix(".png.part")
-    staging.write_bytes(data)
-    staging.replace(DESTINATION)
+    folder = os.path.dirname(TARGET)
+    os.makedirs(folder, exist_ok=True)
+    staging = TARGET + ".part"
+    with open(staging, "wb") as handle:
+        handle.write(blob)
+    os.replace(staging, TARGET)
 
 
-def main():
+def run():
     try:
-        data = SOURCE.read_bytes()
-        inspect(data)
-    except (OSError, ValueError) as problem:
-        print("refusing to deliver: %s" % problem, file=sys.stderr)
+        with open(PICTURE, "rb") as handle:
+            blob = handle.read()
+        guard(blob)
+    except (OSError, ValueError) as trouble:
+        print("not delivering: %s" % trouble, file=sys.stderr)
         return 1
-    deliver(data)
-    print("delivered %d bytes to %s" % (len(data), DESTINATION))
+    place(blob)
+    print("placed %d bytes at %s" % (len(blob), TARGET))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())
